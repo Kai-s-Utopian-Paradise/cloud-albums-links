@@ -1,12 +1,4 @@
 """Commands: list-albums, list-photos, and mcp."""
-"""Command line for the photo feed.
-
-Examples:
-    python3 -m photo_feed list-albums
-    python3 -m photo_feed list-photos
-    python3 -m photo_feed list-photos --download
-    python3 -m photo_feed mcp
-"""
 
 from __future__ import annotations
 
@@ -18,12 +10,12 @@ from pathlib import Path
 
 from photo_feed.errors import PhotoFeedError
 from photo_feed.google_photos import fetch_html as default_fetch_html
-from photo_feed.mcp_server import serve
+from photo_feed.mcp_server import serve_v3 as serve
 from photo_feed.service import albums_document, photos_document
 from photo_feed.sources import repo_root
 
 
-def main(
+def main_v3(
     argv: list[str] | None = None,
     *,
     root: Path | None = None,
@@ -42,7 +34,7 @@ def main(
     stderr = stderr or sys.stderr
     stdin = stdin or sys.stdin
     root = root or repo_root()
-    parser = _parser()
+    parser = _parser_v3()
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -80,6 +72,54 @@ def main(
         return _fail(str(exc), stdout, stderr)
     _write_json(document, stdout)
     return 0
+
+
+def _parser_v3() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m photo_feed",
+        description="List photos and videos from a public Google Photos shared album.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list-albums", help="Show the album links this tool will use")
+    photos = commands.add_parser("list-photos", help="List photos and videos in one album")
+    photos.add_argument("--url", help="Shared album link. If you skip this, the saved link is used.")
+    photos.add_argument("--name", help="Album name from list-albums")
+    photos.add_argument(
+        "--download",
+        metavar="FOLDER",
+        help="Save copies into this folder. Keep the folder git-ignored.",
+    )
+    commands.add_parser("mcp", help="Speak MCP on stdin/stdout so a bot can call this tool")
+    return parser
+
+
+def _write_json(document: dict, stdout) -> None:
+    json.dump(document, stdout, indent=2, ensure_ascii=False)
+    stdout.write("\n")
+
+
+def _fail(message: str, stdout, stderr) -> int:
+    print(message, file=stderr)
+    _write_json({"error": message}, stdout)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main_v3())
+
+
+"""Command line for the photo feed.
+
+Examples:
+    python3 -m photo_feed list-albums
+    python3 -m photo_feed list-photos
+    python3 -m photo_feed list-photos --download
+    python3 -m photo_feed mcp
+"""
+
+
+import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -90,8 +130,8 @@ from photo_feed.paths import repo_root
 from photo_feed.service import list_album_photos, list_albums
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = _parser()
+def main_beginner(argv: list[str] | None = None) -> int:
+    parser = _parser_beginner()
     args = parser.parse_args(argv)
     if args.command == "mcp":
         serve()
@@ -127,38 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if payload.get("error") else 0
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser_beginner() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python3 -m photo_feed",
-        description="List photos and videos from a public Google Photos shared album.",
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list-albums", help="Show the album links this tool will use")
-    photos = commands.add_parser("list-photos", help="List photos and videos in one album")
-    photos.add_argument("--url", help="Shared album link. If you skip this, the saved link is used.")
-    photos.add_argument("--name", help="Album name from list-albums")
-    photos.add_argument(
-        "--download",
-        metavar="FOLDER",
-        help="Save copies into this folder. Keep the folder git-ignored.",
-    )
-    commands.add_parser("mcp", help="Speak MCP on stdin/stdout so a bot can call this tool")
-    return parser
-
-
-def _write_json(document: dict, stdout) -> None:
-    json.dump(document, stdout, indent=2, ensure_ascii=False)
-    stdout.write("\n")
-
-
-def _fail(message: str, stdout, stderr) -> int:
-    print(message, file=stderr)
-    _write_json({"error": message}, stdout)
-    return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
         prog="photo-feed",
         description=(
             "Read photos and videos from a public shared album link. "
@@ -192,3 +202,15 @@ if __name__ == "__main__":
 
     commands.add_parser("mcp", help="Speak MCP on stdin/stdout so a bot can call this tool.")
     return parser
+
+
+def main(argv=None, **kwargs):
+    """Dispatch between the two command-line styles kept in this repo.
+
+    Callers that pass root, env, or stream overrides use the injectable
+    command line. Everyone else, including ``python3 -m photo_feed``, uses
+    the beginner command line.
+    """
+    if kwargs:
+        return main_v3(argv, **kwargs)
+    return main_beginner(argv)

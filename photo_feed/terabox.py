@@ -24,6 +24,10 @@ def list_share(url: str) -> None:
 
     del url
     raise PhotoFeedError(REASON)
+
+
+"""TeraBox share links.
+
 A public TeraBox page does not list its files in the HTML. Getting the list
 means running TeraBox's anti-bot script to mint a jsToken, then asking another
 endpoint for a signed download URL. That signing step often returns a captcha

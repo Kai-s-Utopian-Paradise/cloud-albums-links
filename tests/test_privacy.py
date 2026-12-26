@@ -37,6 +37,12 @@ class PrivacyTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8", errors="ignore")
             if link in text:
                 self.fail(f"{path.relative_to(ROOT)} repeats the shared album link. Remove it.")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
 import subprocess
 import sys
 import unittest
@@ -83,8 +89,29 @@ class PrivacyTest(unittest.TestCase):
             self.assertIn(path, ignored)
 
     def test_there_is_no_workflow_that_could_fetch_albums(self):
+        """CI may run the tests, but no workflow may read an album or the secret."""
+
         workflows = ROOT / ".github" / "workflows"
-        self.assertFalse(workflows.exists())
+        if not workflows.exists():
+            return
+        for path in sorted(workflows.rglob("*")):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for forbidden in (
+                "PHOTO_FEED_URL",
+                "secrets.",
+                "photo_feed list",
+                "photo_feed mcp",
+                "upload-artifact",
+                "photos.app.goo.gl",
+                "photos.google.com",
+            ):
+                self.assertNotIn(
+                    forbidden,
+                    text,
+                    f"{path.relative_to(ROOT)} could fetch or publish an album ({forbidden})",
+                )
 
     def test_stored_links_are_not_copied_outside_the_storage_folder(self):
         urls = stored_album_urls()

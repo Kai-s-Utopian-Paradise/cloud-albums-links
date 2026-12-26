@@ -6,7 +6,3 @@ from photo_feed.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())
-from photo_feed.cli import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())

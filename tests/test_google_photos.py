@@ -174,6 +174,12 @@ class ParseSharedAlbumTests(unittest.TestCase):
         with self.assertRaises(PhotoFeedError) as caught:
             fetch_html("https://photos.app.goo.gl/example", open_url=lambda request, timeout: Response())
         self.assertNotIn("compressed-album-body", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
 import sys
 import unittest
 from pathlib import Path

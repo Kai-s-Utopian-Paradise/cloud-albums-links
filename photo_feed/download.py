@@ -3,7 +3,6 @@
 Nothing here uploads a file. Callers pass the folder, and that folder should
 stay in .gitignore.
 """
-"""Save album files locally without putting them in git."""
 
 from __future__ import annotations
 
@@ -112,6 +111,12 @@ def _unique_name(name: str, used: set[str]) -> str:
             used.add(candidate)
             return candidate
         number += 1
+
+
+"""Save album files locally without putting them in git."""
+
+
+import re
 import subprocess
 from pathlib import Path
 
