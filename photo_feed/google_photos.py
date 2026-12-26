@@ -5,12 +5,6 @@ list is embedded in that page as ``AF_initDataCallback`` data. This is the
 same page a browser opens. It is not an official API, and Google can change
 the page. The first response includes one batch of items (about 300). The
 rest of a very large album is loaded only as someone scrolls.
-"""Read a public Google Photos share page.
-
-Google does not offer a login-free API for this. The public share page
-(the one from Share → Create link) already contains the photo list in the
-HTML, inside AF_initDataCallback data blocks. This module reads that HTML.
-It does not log in.
 """
 
 from __future__ import annotations
@@ -164,7 +158,7 @@ def parse_shared_album_html(html: str) -> AlbumListing:
     title = None
     album_id = None
     truncated = False
-    for data in _extract_data_arrays(html):
+    for data in _extract_data_arrays_v3(html):
         found_id, found_title, found_truncated = _album_meta(data)
         if found_title and title is None:
             album_id = found_id
@@ -178,7 +172,7 @@ def parse_shared_album_html(html: str) -> AlbumListing:
     return AlbumListing(album_id=album_id, title=title, items=items, truncated=truncated)
 
 
-def _extract_data_arrays(html: str) -> list[list]:
+def _extract_data_arrays_v3(html: str) -> list[list]:
     arrays: list[list] = []
     cursor = 0
     while True:
@@ -189,7 +183,7 @@ def _extract_data_arrays(html: str) -> list[list]:
         if start < 0:
             cursor += len("data:")
             continue
-        end = _match_bracket(html, start)
+        end = _match_bracket_v3(html, start)
         if end < 0:
             cursor += len("data:")
             continue
@@ -222,8 +216,201 @@ def _array_start(html: str, pos: int) -> int:
     return offset + bracket
 
 
-def _match_bracket(text: str, open_index: int) -> int:
+def _match_bracket_v3(text: str, open_index: int) -> int:
     """Index of the closing bracket, ignoring brackets inside strings."""
+
+    depth = 0
+    in_string = False
+    quote = ""
+    index = open_index
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                in_string = False
+            index += 1
+            continue
+        if char in ('"', "'"):
+            in_string = True
+            quote = char
+            index += 1
+            continue
+        if char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _album_meta(data: list) -> tuple[str | None, str | None, bool]:
+    truncated = len(data) > 2 and isinstance(data[2], str) and bool(data[2].strip())
+    album_id = None
+    title = None
+    if len(data) > 3 and isinstance(data[3], list) and len(data[3]) >= 2:
+        maybe_id, maybe_title = data[3][0], data[3][1]
+        if (
+            isinstance(maybe_id, str)
+            and isinstance(maybe_title, str)
+            and not maybe_title.startswith("http")
+        ):
+            album_id = maybe_id
+            title = maybe_title
+    return album_id, title, truncated
+
+
+def _collect_media(node, items: list[MediaItem], seen: set[str]) -> None:
+    if not isinstance(node, list):
+        return
+    item = _media_from_node_v3(node)
+    if item is not None:
+        if item.id not in seen:
+            seen.add(item.id)
+            items.append(item)
+        return
+    for child in node:
+        if isinstance(child, list):
+            _collect_media(child, items, seen)
+
+
+def _media_from_node_v3(node: list) -> MediaItem | None:
+    if len(node) < 2 or not isinstance(node[0], str) or not node[0].strip():
+        return None
+    detail = node[1]
+    if not isinstance(detail, list) or not detail or not isinstance(detail[0], str):
+        return None
+    raw_url = detail[0]
+    if not raw_url.startswith("https://") or _is_avatar(raw_url):
+        return None
+    width = _positive_int(detail[1]) if len(detail) > 1 else None
+    height = _positive_int(detail[2]) if len(detail) > 2 else None
+    video = _has_video_marker(node)
+    if video:
+        kind = "video"
+    elif width and height:
+        kind = "photo"
+    elif _iso_timestamp(node[2] if len(node) > 2 else None):
+        kind = "video"
+    else:
+        return None
+    created_at = _iso_timestamp(node[2]) if len(node) > 2 else None
+    added_at = _iso_timestamp(node[5]) if len(node) > 5 else None
+    return MediaItem(
+        id=node[0].strip(),
+        filename=_find_filename(node),
+        kind=kind,
+        url=_direct_url(raw_url),
+        width=width,
+        height=height,
+        created_at=created_at,
+        added_at=added_at,
+        size_bytes=_size_bytes(detail),
+    )
+
+
+def _collect_fallback_urls(html: str, items: list[MediaItem], seen: set[str]) -> None:
+    number = 0
+    for match in _FALLBACK_URL_RE.finditer(html):
+        number += 1
+        media_id = f"url-{number}"
+        if media_id in seen:
+            continue
+        seen.add(media_id)
+        items.append(
+            MediaItem(
+                id=media_id,
+                filename=None,
+                kind="photo",
+                url=_direct_url(match.group(0)),
+                width=None,
+                height=None,
+                created_at=None,
+                added_at=None,
+                size_bytes=None,
+            )
+        )
+
+
+def _direct_url(url: str) -> str:
+    if "googleusercontent.com" not in url:
+        return url
+    return url.split("=", 1)[0] + "=d"
+
+
+def _is_avatar(url: str) -> bool:
+    return "googleusercontent.com" in url and "/a/" in url and "/pw/" not in url
+
+
+def _positive_int(value) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    return None
+
+
+def _iso_timestamp(value) -> str | None:
+    if type(value) is not int:
+        return None
+    if _MIN_MILLIS <= value <= _MAX_MILLIS:
+        seconds = value / 1000
+    elif _MIN_SECONDS <= value <= _MAX_SECONDS:
+        seconds = value
+    else:
+        return None
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _size_bytes(detail: list) -> int | None:
+    for part in detail[3:]:
+        if isinstance(part, list) and len(part) == 1 and type(part[0]) is int and part[0] > 0:
+            return part[0]
+    return None
+
+
+def _find_filename(node) -> str | None:
+    found: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, str):
+            candidate = value.strip()
+            if _FILENAME_RE.match(candidate):
+                found.append(candidate)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(node)
+    return found[0] if found else None
+
+
+def _has_video_marker(node) -> bool:
+    def walk(value) -> bool:
+        if isinstance(value, str):
+            lowered = value.lower()
+            return (
+                "video/" in lowered
+                or "video-downloads.googleusercontent.com" in lowered
+                or "type=video" in lowered
+            )
+        if isinstance(value, list):
+            return any(walk(child) for child in value)
+        return False
+
+    return walk(node)
+
+
+"""Read a public Google Photos share page.
+
+Google does not offer a login-free API for this. The public share page
+(the one from Share → Create link) already contains the photo list in the
+HTML, inside AF_initDataCallback data blocks. This module reads that HTML.
+It does not log in.
+"""
+
 
 import html
 import json
@@ -426,7 +613,6 @@ def _match_bracket(text: str, open_index: int) -> int:
                 in_string = False
             index += 1
             continue
-        if char in ('"', "'"):
         if char in {'"', "'"}:
             in_string = True
             quote = char
@@ -442,159 +628,6 @@ def _match_bracket(text: str, open_index: int) -> int:
     return -1
 
 
-def _album_meta(data: list) -> tuple[str | None, str | None, bool]:
-    truncated = len(data) > 2 and isinstance(data[2], str) and bool(data[2].strip())
-    album_id = None
-    title = None
-    if len(data) > 3 and isinstance(data[3], list) and len(data[3]) >= 2:
-        maybe_id, maybe_title = data[3][0], data[3][1]
-        if (
-            isinstance(maybe_id, str)
-            and isinstance(maybe_title, str)
-            and not maybe_title.startswith("http")
-        ):
-            album_id = maybe_id
-            title = maybe_title
-    return album_id, title, truncated
-
-
-def _collect_media(node, items: list[MediaItem], seen: set[str]) -> None:
-    if not isinstance(node, list):
-        return
-    item = _media_from_node(node)
-    if item is not None:
-        if item.id not in seen:
-            seen.add(item.id)
-            items.append(item)
-        return
-    for child in node:
-        if isinstance(child, list):
-            _collect_media(child, items, seen)
-
-
-def _media_from_node(node: list) -> MediaItem | None:
-    if len(node) < 2 or not isinstance(node[0], str) or not node[0].strip():
-        return None
-    detail = node[1]
-    if not isinstance(detail, list) or not detail or not isinstance(detail[0], str):
-        return None
-    raw_url = detail[0]
-    if not raw_url.startswith("https://") or _is_avatar(raw_url):
-        return None
-    width = _positive_int(detail[1]) if len(detail) > 1 else None
-    height = _positive_int(detail[2]) if len(detail) > 2 else None
-    video = _has_video_marker(node)
-    if video:
-        kind = "video"
-    elif width and height:
-        kind = "photo"
-    elif _iso_timestamp(node[2] if len(node) > 2 else None):
-        kind = "video"
-    else:
-        return None
-    created_at = _iso_timestamp(node[2]) if len(node) > 2 else None
-    added_at = _iso_timestamp(node[5]) if len(node) > 5 else None
-    return MediaItem(
-        id=node[0].strip(),
-        filename=_find_filename(node),
-        kind=kind,
-        url=_direct_url(raw_url),
-        width=width,
-        height=height,
-        created_at=created_at,
-        added_at=added_at,
-        size_bytes=_size_bytes(detail),
-    )
-
-
-def _collect_fallback_urls(html: str, items: list[MediaItem], seen: set[str]) -> None:
-    number = 0
-    for match in _FALLBACK_URL_RE.finditer(html):
-        number += 1
-        media_id = f"url-{number}"
-        if media_id in seen:
-            continue
-        seen.add(media_id)
-        items.append(
-            MediaItem(
-                id=media_id,
-                filename=None,
-                kind="photo",
-                url=_direct_url(match.group(0)),
-                width=None,
-                height=None,
-                created_at=None,
-                added_at=None,
-                size_bytes=None,
-            )
-        )
-
-
-def _direct_url(url: str) -> str:
-    if "googleusercontent.com" not in url:
-        return url
-    return url.split("=", 1)[0] + "=d"
-
-
-def _is_avatar(url: str) -> bool:
-    return "googleusercontent.com" in url and "/a/" in url and "/pw/" not in url
-
-
-def _positive_int(value) -> int | None:
-    if type(value) is int and value > 0:
-        return value
-    return None
-
-
-def _iso_timestamp(value) -> str | None:
-    if type(value) is not int:
-        return None
-    if _MIN_MILLIS <= value <= _MAX_MILLIS:
-        seconds = value / 1000
-    elif _MIN_SECONDS <= value <= _MAX_SECONDS:
-        seconds = value
-    else:
-        return None
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _size_bytes(detail: list) -> int | None:
-    for part in detail[3:]:
-        if isinstance(part, list) and len(part) == 1 and type(part[0]) is int and part[0] > 0:
-            return part[0]
-    return None
-
-
-def _find_filename(node) -> str | None:
-    found: list[str] = []
-
-    def walk(value) -> None:
-        if isinstance(value, str):
-            candidate = value.strip()
-            if _FILENAME_RE.match(candidate):
-                found.append(candidate)
-        elif isinstance(value, list):
-            for child in value:
-                walk(child)
-
-    walk(node)
-    return found[0] if found else None
-
-
-def _has_video_marker(node) -> bool:
-    def walk(value) -> bool:
-        if isinstance(value, str):
-            lowered = value.lower()
-            return (
-                "video/" in lowered
-                or "video-downloads.googleusercontent.com" in lowered
-                or "type=video" in lowered
-            )
-        if isinstance(value, list):
-            return any(walk(child) for child in value)
-        return False
-
-    return walk(node)
 def _page_title(page_html: str) -> str | None:
     for pattern in _TITLE_PATTERNS:
         match = pattern.search(page_html)

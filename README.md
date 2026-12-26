@@ -60,7 +60,7 @@ In the Google Photos app: open the album, tap Share, then Create link. Copy that
 
 Stop the Codespace and start it again. A secret is loaded when the Codespace starts. A Codespace that is already running does not see a secret you just created.
 
-The secret is not written into the repo. This project has no GitHub Actions workflow, on purpose. Do not add one that fetches the album or uploads the photo list.
+The secret is not written into the repo. The only GitHub Actions workflow runs the tests. Do not add one that fetches the album or uploads the photo list.
 
 ## Run it
 
@@ -218,7 +218,7 @@ Do this in a browser, on GitHub. You must be the owner of the repo.
 
 Stop any codespace that is already running and create a new one so it can see the secret. GitHub does not update the secret inside a codespace that is already open.
 
-The secret is **not** put in the repo, and it is **not** given to GitHub Actions. This project does not have a GitHub Actions workflow on purpose.
+The secret is **not** put in the repo, and it is **not** given to GitHub Actions. The GitHub Actions workflow only runs the tests, and it is never given the secret.
 
 ### Use the secret in a Codespace
 

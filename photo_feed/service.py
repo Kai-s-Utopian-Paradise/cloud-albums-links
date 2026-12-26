@@ -147,18 +147,19 @@ def _blank_to_none(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
 """List albums and the photos inside them.
 
 Callers pass a fetch function in tests. The command line uses the real network.
 """
 
-from __future__ import annotations
 
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Never
+from typing import Callable, NoReturn as Never
 from urllib.parse import urlparse
 
 from photo_feed.albums import Album, discover_albums, extract_urls, provider_for, slug
